@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Manage the OpenWhispr ASR shim as a macOS launchd agent.
+# Manage the OpenWhispr ASR shim on macOS.
+#
+# start/stop control the running service and are independent of auto-start.
+# enable/disable only control auto-start on login (launchd).
 #
 # Usage: ./service.sh enable|disable|start|stop|status
 
@@ -14,17 +17,18 @@ PLIST_PATH="$PLIST_DIR/$LABEL.plist"
 LOG_DIR="$HOME/Library/Logs"
 OUT_LOG="$LOG_DIR/paraformer-shim.log"
 ERR_LOG="$LOG_DIR/paraformer-shim.err.log"
+PID_FILE="$LOG_DIR/paraformer-shim.pid"
 
 usage() {
     cat <<EOF
 Usage: ./service.sh <command>
 
 Commands:
-  enable   Enable auto-start on login and start the shim now
-  disable  Stop the shim and remove auto-start on login
-  start    Start the shim now (requires enable)
-  stop     Stop the shim now (keeps auto-start)
-  status   Show auto-start and process status
+  start    Start the shim now (does not change auto-start)
+  stop     Stop the shim now (does not change auto-start)
+  enable   Enable auto-start on login (does not start the shim now)
+  disable  Disable auto-start on login (does not stop the shim now)
+  status   Show auto-start and service status
 EOF
 }
 
@@ -35,6 +39,42 @@ fail() {
 
 is_loaded() {
     launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1
+}
+
+launchd_pid() {
+    local info
+
+    is_loaded || return 0
+    info="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null || true)"
+    printf '%s\n' "$info" | sed -n 's/^[[:space:]]*pid = //p' | head -1
+}
+
+pid_file_pid() {
+    local pid command
+
+    [ -f "$PID_FILE" ] || return 0
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    case "$pid" in
+        ''|*[!0-9]*) rm -f "$PID_FILE"; return 0 ;;
+    esac
+    if kill -0 "$pid" 2>/dev/null; then
+        command="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+        case "$command" in
+            *"$SERVICE_NAME"*) echo "$pid"; return 0 ;;
+        esac
+    fi
+    rm -f "$PID_FILE"
+}
+
+running_pid() {
+    local pid
+
+    pid="$(launchd_pid)"
+    if [ -n "$pid" ]; then
+        echo "$pid"
+        return 0
+    fi
+    pid_file_pid
 }
 
 find_python() {
@@ -118,51 +158,81 @@ remove_legacy_plists() {
     done < <(legacy_plists)
 }
 
+cmd_start() {
+    local python pid
+
+    pid="$(running_pid)"
+    if [ -n "$pid" ]; then
+        echo "Shim is already running (pid $pid)."
+        return 0
+    fi
+
+    python="$(find_python)"
+    mkdir -p "$LOG_DIR"
+    cd "$PROJECT_DIR"
+    PYTHONUNBUFFERED=1 nohup "$python" -u "$PROJECT_DIR/$SERVICE_NAME" \
+        >>"$OUT_LOG" 2>>"$ERR_LOG" </dev/null &
+    pid=$!
+    echo "$pid" > "$PID_FILE"
+    sleep 1
+
+    if ! kill -0 "$pid" 2>/dev/null; then
+        rm -f "$PID_FILE"
+        fail "Shim exited right after start. Check $ERR_LOG"
+    fi
+    echo "Shim started (pid $pid)."
+}
+
+cmd_stop() {
+    local pid stopped=0
+
+    if is_loaded; then
+        launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
+        stopped=1
+    fi
+
+    pid="$(pid_file_pid)"
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        local i
+        for i in $(seq 1 20); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.25
+        done
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -9 "$pid" 2>/dev/null || true
+        fi
+        rm -f "$PID_FILE"
+        stopped=1
+    fi
+
+    if [ "$stopped" -eq 1 ]; then
+        echo "Shim stopped."
+    else
+        echo "Shim is not running."
+    fi
+}
+
 cmd_enable() {
     local python
 
     python="$(find_python)"
     remove_legacy_plists
-    if is_loaded; then
-        launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
-    fi
     write_plist "$python"
-    launchctl enable "$DOMAIN/$LABEL"
-    launchctl bootstrap "$DOMAIN" "$PLIST_PATH"
-    echo "Auto-start enabled and shim started with: $python"
+    echo "Auto-start enabled (launch agent: $LABEL)."
+    if [ -z "$(running_pid)" ]; then
+        echo "It will start on next login. To start now: ./service.sh start"
+    fi
 }
 
 cmd_disable() {
-    if is_loaded; then
-        launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
-    fi
     rm -f "$PLIST_PATH"
     remove_legacy_plists
-    echo "Auto-start disabled and shim stopped."
-}
-
-cmd_start() {
-    [ -f "$PLIST_PATH" ] || fail "Auto-start is not enabled. Run: ./service.sh enable"
-    if is_loaded; then
-        echo "Shim is already loaded."
-        return 0
-    fi
-    launchctl enable "$DOMAIN/$LABEL"
-    launchctl bootstrap "$DOMAIN" "$PLIST_PATH"
-    echo "Shim started."
-}
-
-cmd_stop() {
-    if ! is_loaded; then
-        echo "Shim is not running."
-        return 0
-    fi
-    launchctl bootout "$DOMAIN/$LABEL"
-    echo "Shim stopped."
+    echo "Auto-start disabled. Running shim (if any) was left untouched."
 }
 
 cmd_status() {
-    local info state pid
+    local pid
 
     if [ -f "$PLIST_PATH" ]; then
         echo "Auto-start: enabled ($PLIST_PATH)"
@@ -175,16 +245,19 @@ cmd_status() {
     if [ -n "$legacy" ]; then
         echo "Old auto-start entry found:"
         echo "$legacy"
-        echo "Run ./service.sh enable to migrate it."
+        echo "Run ./service.sh enable to replace it."
     fi
 
-    if is_loaded; then
-        info="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null || true)"
-        state="$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*state = //p' | head -1)"
-        pid="$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*pid = //p' | head -1)"
-        echo "Launchd: loaded (state=${state:-unknown}${pid:+, pid=$pid})"
+    pid="$(launchd_pid)"
+    if [ -n "$pid" ]; then
+        echo "Service: running (pid $pid, launchd)"
     else
-        echo "Launchd: not loaded"
+        pid="$(pid_file_pid)"
+        if [ -n "$pid" ]; then
+            echo "Service: running (pid $pid, manual)"
+        else
+            echo "Service: not running"
+        fi
     fi
 
     echo "Logs: $OUT_LOG"

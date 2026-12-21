@@ -165,23 +165,29 @@ On the first start, the selected recognition model is loaded. With
 `SenseVoice model loaded` and `Skipping punctuation model: ...`, because
 SenseVoice already adds punctuation. Keep this terminal running.
 
-### Auto-start on Login (macOS)
+### Run and Auto-start (macOS)
 
-`service.sh` wraps launchd so you do not need to remember `launchctl`:
+`service.sh` manages the running service and the login auto-start separately:
 
 ```bash
-./service.sh enable    # enable auto-start on login and start now
-./service.sh disable   # stop and remove auto-start on login
-./service.sh start     # start now (keeps the auto-start setting)
-./service.sh stop      # stop now (keeps the auto-start setting)
-./service.sh status    # show auto-start state, PID, and log paths
+./service.sh start     # start the shim now
+./service.sh stop      # stop the shim now
+./service.sh enable    # auto-start on login (does not start now)
+./service.sh disable   # cancel auto-start (does not stop now)
+./service.sh status    # show auto-start and service state
 ```
 
-- The launch agent label is `com.aui.paraformer-shim`.
-- Python is detected when you run `enable`: `SHIM_PYTHON` if set, then
+- `start` / `stop` only control the running process and do not require
+  `enable`. A manually started shim records its PID in
+  `~/Library/Logs/paraformer-shim.pid`.
+- `enable` / `disable` only control auto-start on login (launchd label
+  `com.aui.paraformer-shim`). `enable` takes effect at next login; run `start`
+  if you want it running now. `disable` removes the launch agent without
+  stopping a running shim.
+- Python is detected on `start` and `enable`: `SHIM_PYTHON` if set, then
   `.venv/bin/python`, then `python3`, then system Python. The first one that can
   `import sherpa_onnx` is used. Override with
-  `SHIM_PYTHON=/path/to/python ./service.sh enable`.
+  `SHIM_PYTHON=/path/to/python ./service.sh start`.
 - Logs are written to `~/Library/Logs/paraformer-shim.log` and
   `~/Library/Logs/paraformer-shim.err.log`.
 - If an older launch agent that starts this script already exists, `enable`
