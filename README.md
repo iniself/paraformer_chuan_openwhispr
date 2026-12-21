@@ -78,6 +78,7 @@ The SenseVoice directory is only needed when `engine = sense_voice`:
 ```text
 paraformer_chuan_openwhispr/
 ├── paraformer_chuan_shim.py
+├── service.sh
 ├── config.example.ini
 ├── data/
 │   ├── english_words.txt.gz
@@ -163,6 +164,28 @@ On the first start, the selected recognition model is loaded. With
 `Punctuation model loaded.` With `engine = sense_voice` you will see
 `SenseVoice model loaded` and `Skipping punctuation model: ...`, because
 SenseVoice already adds punctuation. Keep this terminal running.
+
+### Auto-start on Login (macOS)
+
+`service.sh` wraps launchd so you do not need to remember `launchctl`:
+
+```bash
+./service.sh enable    # enable auto-start on login and start now
+./service.sh disable   # stop and remove auto-start on login
+./service.sh start     # start now (keeps the auto-start setting)
+./service.sh stop      # stop now (keeps the auto-start setting)
+./service.sh status    # show auto-start state, PID, and log paths
+```
+
+- The launch agent label is `com.aui.paraformer-shim`.
+- Python is detected when you run `enable`: `SHIM_PYTHON` if set, then
+  `.venv/bin/python`, then `python3`, then system Python. The first one that can
+  `import sherpa_onnx` is used. Override with
+  `SHIM_PYTHON=/path/to/python ./service.sh enable`.
+- Logs are written to `~/Library/Logs/paraformer-shim.log` and
+  `~/Library/Logs/paraformer-shim.err.log`.
+- If an older launch agent that starts this script already exists, `enable`
+  removes it automatically.
 
 ## 6. Configure OpenWhispr
 

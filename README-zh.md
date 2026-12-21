@@ -69,6 +69,7 @@ brew install ffmpeg
 ```text
 paraformer_chuan_openwhispr/
 ├── paraformer_chuan_shim.py
+├── service.sh
 ├── config.example.ini
 ├── data/
 │   ├── english_words.txt.gz
@@ -152,6 +153,27 @@ source .venv/bin/activate && python paraformer_chuan_shim.py
 `engine = sense_voice` 时会显示 `SenseVoice model loaded` 和
 `Skipping punctuation model: ...`，因为 SenseVoice 自带标点。
 保持这个终端窗口运行。
+
+### 开机自启（macOS）
+
+`service.sh` 封装了 launchd，不用再记 `launchctl` 命令：
+
+```bash
+./service.sh enable    # 开启开机自启，并立即启动
+./service.sh disable   # 停止并取消开机自启
+./service.sh start     # 立即启动（不改开机自启设置）
+./service.sh stop      # 停止（不改开机自启设置）
+./service.sh status    # 查看自启状态、PID 和日志路径
+```
+
+- launchd 的 label 是 `com.aui.paraformer-shim`。
+- 执行 `enable` 时自动选择 Python：优先 `SHIM_PYTHON`，其次
+  `.venv/bin/python`，再是 `python3` 和系统 Python，取第一个能
+  `import sherpa_onnx` 的。需要指定时：
+  `SHIM_PYTHON=/path/to/python ./service.sh enable`
+- 日志写入 `~/Library/Logs/paraformer-shim.log` 和
+  `~/Library/Logs/paraformer-shim.err.log`。
+- 如果系统里已有旧的、指向本脚本的自启项，`enable` 会自动替换它。
 
 ## 6. 配置 OpenWhispr
 
